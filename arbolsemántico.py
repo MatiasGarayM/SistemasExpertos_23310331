@@ -1,8 +1,10 @@
 # para correr ingrese lo siguiente en terminal:
-#   py -3.12 -m streamlit run arbolsemántico.py
+#   py -3.12 -m streamlit run arbolsemantico.py
 
+import copy
 import re
 import unicodedata
+from collections import namedtuple
 
 import streamlit as st
 
@@ -281,7 +283,7 @@ def modelo_de(nodo, letras):
     return asign
 
 
-# ------------------------ VISUALIZACIÓN -------------------------------------
+# ------------------------ VISUALIZACIÓN DEL TABLERO -------------------------------------
 def estado_hoja(nodo, letras):
     if nodo.cerrada:
         return f"[✕] CERRADA  (contradicción: {nodo.razon})"
@@ -353,17 +355,295 @@ def a_dot(raiz, letras):
     return "\n".join(out)
 
 
+# =====================================================================
+#            ENCADENAMIENTO HACIA ADELANTE Y HACIA ATRÁS
+# =====================================================================
+# Se trabaja con HECHOS (literales) y REGLAS  premisas → conclusión,
+# donde las premisas y la conclusión son literales (p ó ¬p).
+Regla = namedtuple("Regla", "etq premisas conclusion")
+
+
+def txt_regla(r):
+    return " ∧ ".join(formatear(p) for p in r.premisas) + " → " + formatear(r.conclusion)
+
+
+def significado(l, tr):
+    """Texto en español de un literal."""
+    if l[0] == 'atom':
+        return tr.letra_a_texto.get(l[1], l[1])
+    return "NO: " + tr.letra_a_texto.get(l[1][1], l[1][1])
+
+
+# --- conversión a cláusulas (para el modo "usar contrapositivas") -----------
+def a_nnf(f, neg=False):
+    """Forma normal negativa: negaciones solo sobre átomos, sin → ni ↔."""
+    t = f[0]
+    if t == 'atom':
+        return ('not', f) if neg else f
+    if t == 'not':
+        return a_nnf(f[1], not neg)
+    if t in ('and', 'or'):
+        if neg:
+            t = 'or' if t == 'and' else 'and'
+        return (t, a_nnf(f[1], neg), a_nnf(f[2], neg))
+    if t == 'imp':
+        return a_nnf(('or', ('not', f[1]), f[2]), neg)
+    if t == 'iff':
+        return a_nnf(('and', ('imp', f[1], f[2]), ('imp', f[2], f[1])), neg)
+    raise ValueError("Fórmula no reconocida")
+
+
+def a_clausulas(f):
+    """Devuelve la fórmula en CNF como lista de cláusulas (frozensets de literales)."""
+    def rec(h):
+        if h[0] == 'and':
+            return rec(h[1]) + rec(h[2])
+        if h[0] == 'or':
+            return [c1 | c2 for c1 in rec(h[1]) for c2 in rec(h[2])]
+        return [frozenset([h])]
+
+    res = []
+    for c in rec(a_nnf(f)):
+        if any(complemento(l) in c for l in c):   # tautología
+            continue
+        if c not in res:
+            res.append(c)
+    return res
+
+
+def a_conjuncion(f):
+    """Lista de literales si f es una conjunción de literales; si no, None."""
+    if es_literal(f):
+        return [f]
+    if f[0] == 'and':
+        a, b = a_conjuncion(f[1]), a_conjuncion(f[2])
+        if a is not None and b is not None:
+            return a + b
+    return None
+
+
+def extraer_reglas(formulas, usar_clausulas=False):
+    """
+    Obtiene (hechos, reglas, ignoradas) a partir de las fórmulas.
+
+    Modo directo (usar_clausulas=False):
+        literal / conjunción de literales      -> hechos
+        (conj. literales) → (conj. literales)  -> reglas  (↔ genera dos)
+        cualquier otra fórmula                 -> se ignora
+    Modo cláusulas (usar_clausulas=True):
+        cada fórmula pasa a CNF y cada cláusula  l1 ∨ ... ∨ lk  genera las
+        reglas  ¬(los otros) → li. Incluye contrapositivas (modus tollens)
+        y permite usar disyunciones.
+    """
+    hechos, reglas, ignoradas = [], [], []
+    vistos = set()
+
+    def add_hecho(etq, l):
+        if l not in [h[1] for h in hechos]:
+            hechos.append((etq, l))
+
+    def add_regla(etq, prem, concl):
+        prem = tuple(dict.fromkeys(prem))
+        if concl in prem:
+            return
+        clave = (frozenset(prem), concl)
+        if clave in vistos:
+            return
+        vistos.add(clave)
+        reglas.append(Regla(etq, prem, concl))
+
+    def imp_regla(etq, a, b):
+        ant, cons = a_conjuncion(a), a_conjuncion(b)
+        if ant is None or cons is None:
+            return False
+        for c in cons:
+            add_regla(etq, ant, c)
+        return True
+
+    for etq, _, f in formulas:
+        if usar_clausulas:
+            for c in a_clausulas(f):
+                lits = sorted(c, key=formatear)
+                if len(lits) == 1:
+                    add_hecho(etq, lits[0])
+                else:
+                    for l in lits:
+                        add_regla(etq, [complemento(x) for x in lits if x != l], l)
+            continue
+
+        conj = a_conjuncion(f)
+        if conj is not None:
+            for l in conj:
+                add_hecho(etq, l)
+        elif f[0] == 'imp':
+            if not imp_regla(etq, f[1], f[2]):
+                ignoradas.append(etq)
+        elif f[0] == 'iff':
+            ok1 = imp_regla(etq, f[1], f[2])
+            ok2 = imp_regla(etq, f[2], f[1])
+            if not (ok1 and ok2):
+                ignoradas.append(etq)
+        else:
+            ignoradas.append(etq)
+    return hechos, reglas, ignoradas
+
+
+# --- encadenamiento hacia adelante ---------------------------------------
+def encadenar_adelante(hechos, reglas):
+    """
+    Aplica modus ponens hasta saturar.
+    Devuelve (conocidos, pasos, contradicciones):
+      conocidos: dict literal -> origen
+      pasos: lista de reglas aplicadas, en orden
+    """
+    conocidos = {}
+    for etq, l in hechos:
+        conocidos.setdefault(l, f"hecho {etq}")
+    pasos = []
+    cambio = True
+    while cambio:
+        cambio = False
+        for r in reglas:
+            if r.conclusion not in conocidos and all(p in conocidos for p in r.premisas):
+                conocidos[r.conclusion] = f"regla {r.etq}"
+                pasos.append(r)
+                cambio = True
+    contradicciones = [l for l in conocidos if l[0] == 'atom' and ('not', l) in conocidos]
+    return conocidos, pasos, contradicciones
+
+
+# --- encadenamiento hacia atrás ------------------------------------------
+def encadenar_atras(meta, hechos_set, reglas, pila=()):
+    """
+    Demuestra 'meta' de forma recursiva (búsqueda en profundidad).
+    Devuelve un nodo de traza:
+      {"meta", "ok", "tipo", "alternativas": [{"regla", "hijos", "ok"}]}
+    tipo: 'hecho' | 'ciclo' | 'regla' | 'sin_regla' | 'fallo'
+    """
+    nodo = {"meta": meta, "ok": False, "tipo": "", "alternativas": []}
+    if meta in hechos_set:
+        nodo.update(ok=True, tipo="hecho")
+        return nodo
+    if meta in pila:
+        nodo["tipo"] = "ciclo"
+        return nodo
+
+    candidatas = [r for r in reglas if r.conclusion == meta]
+    if not candidatas:
+        nodo["tipo"] = "sin_regla"
+        return nodo
+
+    for r in candidatas:
+        hijos, todo_ok = [], True
+        for p in r.premisas:
+            h = encadenar_atras(p, hechos_set, reglas, pila + (meta,))
+            hijos.append(h)
+            if not h["ok"]:
+                todo_ok = False
+                break                      # basta una premisa fallida
+        nodo["alternativas"].append({"regla": r, "hijos": hijos, "ok": todo_ok})
+        if todo_ok:
+            nodo.update(ok=True, tipo="regla")
+            return nodo
+    nodo["tipo"] = "fallo"
+    return nodo
+
+
+_DESC_ATRAS = {
+    "hecho": "(es un hecho)",
+    "ciclo": "(ciclo: ya se está intentando probar)",
+    "sin_regla": "(ni es hecho ni hay regla que lo concluya)",
+    "fallo": "(ninguna regla lo logra probar)",
+    "regla": "",
+}
+
+
+def ascii_atras(nodo, cabeza, cuerpo, salida):
+    marca = "✔" if nodo["ok"] else "✘"
+    salida.append(f"{cabeza}{marca} Meta: {formatear(nodo['meta'])}  {_DESC_ATRAS[nodo['tipo']]}".rstrip())
+    alts = nodo["alternativas"]
+    for k, alt in enumerate(alts):
+        ult = (k == len(alts) - 1)
+        m = "✔" if alt["ok"] else "✘"
+        salida.append(f"{cuerpo}{'└── ' if ult else '├── '}por {alt['regla'].etq}: "
+                      f"{txt_regla(alt['regla'])}  {m}")
+        sub = cuerpo + ("    " if ult else "│   ")
+        for j, h in enumerate(alt["hijos"]):
+            ul = (j == len(alt["hijos"]) - 1)
+            ascii_atras(h, sub + ("└── " if ul else "├── "),
+                        sub + ("    " if ul else "│   "), salida)
+
+
+def dot_atras(raiz):
+    out = [
+        "digraph Atras {",
+        "  rankdir=TB;",
+        '  graph [nodesep=0.35, ranksep=0.5];',
+        '  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#8A94A6"];',
+        '  edge [color="#8A94A6", fontname="Helvetica", fontsize=10];',
+    ]
+    contador = [0]
+
+    def visitar(n):
+        nid = f"m{contador[0]}"
+        contador[0] += 1
+        color = "#D4EDDA" if n["ok"] else ("#FFF3CD" if n["tipo"] == "ciclo" else "#F8D7DA")
+        etq = f"{'✔' if n['ok'] else '✘'} {formatear(n['meta'])}"
+        if n["tipo"] == "hecho":
+            etq += "\\n(hecho)"
+        elif n["tipo"] == "ciclo":
+            etq += "\\n(ciclo)"
+        elif n["tipo"] == "sin_regla":
+            etq += "\\n(sin regla)"
+        out.append(f'  {nid} [label="{_esc(etq)}", fillcolor="{color}"];')
+        for alt in n["alternativas"]:
+            estilo = "solid" if alt["ok"] else "dashed"
+            for h in alt["hijos"]:
+                hid = visitar(h)
+                out.append(f'  {nid} -> {hid} [label="{_esc(alt["regla"].etq)}", style={estilo}];')
+        return nid
+
+    visitar(raiz)
+    out.append("}")
+    return "\n".join(out)
+
+
 # ---------------------PROCESO COMPLETO----------------------------
+_RE_META = re.compile(r"^\s*(?:meta|objetivo|consulta)\s*:\s*(.+)$", re.IGNORECASE)
+
+
+def separar_meta(texto):
+    """Separa líneas 'META: frase' del resto. Devuelve (texto_sin_meta, meta o '')."""
+    meta, resto = "", []
+    for linea in texto.splitlines():
+        m = _RE_META.match(linea)
+        if m:
+            meta = m.group(1).strip()
+        else:
+            resto.append(linea)
+    return "\n".join(resto), meta
+
+
 def parsear_entrada(texto):
-    """Cada línea: 'ETIQUETA: frase' o solo 'frase' (se etiqueta automáticamente)."""
+    """Cada línea: 'ETIQUETA: frase' o solo 'frase'. Las líneas con # son comentarios."""
     kb = []
-    for n, linea in enumerate((l for l in texto.splitlines() if l.strip()), 1):
+    lineas = (l for l in texto.splitlines() if l.strip() and not l.strip().startswith("#"))
+    for n, linea in enumerate(lineas, 1):
         m = re.match(r"^\s*([A-Za-z]\w{0,3})\s*:\s*(.+)$", linea)
         if m:
             kb.append((m.group(1), m.group(2).strip()))
         else:
             kb.append((f"F{n}", linea.strip()))
     return kb
+
+
+def leer_archivo(archivo):
+    """Decodifica un archivo subido (UTF-8 o, si falla, Latin-1)."""
+    datos = archivo.getvalue()
+    try:
+        return datos.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return datos.decode("latin-1")
 
 
 def analizar(kb):
@@ -386,63 +666,124 @@ def analizar(kb):
 
 
 # ------------------------------ INTERFAZ STREAMLIT ---------------------------
+# ejemplo -> (base de conocimiento, meta)
 EJEMPLOS = {
     "Día / trabajo (consistente)": (
         "R1: Si es de día, entonces voy a trabajar\n"
         "R2: Si llueve, entonces no voy a trabajar\n"
-        "H1: Es de día"
-    ),
+        "H1: Es de día",
+        "Voy a trabajar"),
     "Inconsistente": (
         "R1: Si es de día, entonces voy a trabajar\n"
         "R2: Si llueve, entonces no voy a trabajar\n"
         "H1: Es de día\n"
-        "H2: Llueve"
-    ),
-    "Disyunción": (
+        "H2: Llueve",
+        "Voy a trabajar"),
+    "Disyunción (requiere contrapositivas)": (
         "R1: Llueve o hace frío\n"
         "R2: Si llueve, entonces me quedo en casa\n"
-        "H1: No me quedo en casa"
-    ),
+        "H1: No me quedo en casa",
+        "Hace frío"),
     "Bicondicional": (
         "R1: Apruebo si y solo si estudio\n"
         "H1: No estudio\n"
-        "H2: Apruebo"
-    ),
+        "H2: Apruebo",
+        "Estudio"),
+    "Cadena larga": (
+        "R1: Si llueve y hace frío, entonces me quedo en casa\n"
+        "R2: Si me quedo en casa, entonces preparo café\n"
+        "R3: Si preparo café, entonces leo un libro\n"
+        "H1: Llueve\n"
+        "H2: Hace frío",
+        "Leo un libro"),
 }
+
+
+def mostrar_base(hechos, reglas, ignoradas, tr):
+    """Muestra los hechos y reglas que usan los encadenamientos."""
+    with st.expander(f"Hechos ({len(hechos)}) y reglas ({len(reglas)}) usados"):
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Hechos**")
+            st.dataframe(
+                [{"Origen": e, "Literal": formatear(l), "Significado": significado(l, tr)}
+                 for e, l in hechos],
+                hide_index=True, use_container_width=True)
+        with c2:
+            st.markdown("**Reglas**")
+            st.dataframe(
+                [{"Origen": r.etq, "Regla": txt_regla(r)} for r in reglas],
+                hide_index=True, use_container_width=True)
+    if ignoradas:
+        st.warning("Estas fórmulas no tienen forma de hecho ni de regla y se ignoraron: "
+                   + ", ".join(ignoradas)
+                   + ". Activa **«Usar cláusulas y contrapositivas»** en la barra lateral para incluirlas.")
 
 
 def main():
     st.set_page_config(page_title="Tableros semánticos", page_icon="🌳", layout="wide")
     st.title(" Inferenciador")
-    st.caption("Escribe una base de conocimiento (una frase por línea) "
-               "y obtén su traducción a lógica proposicional, el tablero y los modelos.")
+    st.caption("Escribe o sube una base de conocimiento (una frase por línea) "
+               "y obtén su traducción a lógica proposicional, el tablero, los modelos "
+               "y el encadenamiento hacia adelante y hacia atrás.")
 
     # --- barra lateral: entrada ---
     with st.sidebar:
         st.header("Base de conocimiento")
+
         ejemplo = st.selectbox("Cargar ejemplo", list(EJEMPLOS.keys()))
         if st.session_state.get("_ejemplo") != ejemplo:
             st.session_state["_ejemplo"] = ejemplo
-            st.session_state["kb_texto"] = EJEMPLOS[ejemplo]
+            st.session_state["kb_texto"], st.session_state["meta_texto"] = EJEMPLOS[ejemplo]
+
+        archivo = st.file_uploader(
+            "…o sube un archivo (.txt / .md)", type=["txt", "md"],
+            help="Una frase por línea, con formato opcional ETIQUETA: frase. "
+                 "Las líneas que empiezan con # son comentarios y una línea "
+                 "«META: frase» define la meta del encadenamiento.")
+        if archivo is None:
+            st.session_state["_archivo"] = None
+        else:
+            firma = (archivo.name, archivo.size)
+            if st.session_state.get("_archivo") != firma:
+                st.session_state["_archivo"] = firma
+                kb_txt, meta_archivo = separar_meta(leer_archivo(archivo))
+                st.session_state["kb_texto"] = kb_txt
+                if meta_archivo:
+                    st.session_state["meta_texto"] = meta_archivo
+
         texto = st.text_area("Frases (formato opcional  ETIQUETA: frase)",
                              key="kb_texto", height=260)
         st.markdown(
             "**Conectores reconocidos:** `si … entonces`, `y`, `o`, `no`, "
             "`no es cierto que`, `si y solo si`, `solo si`."
         )
+
+        st.divider()
+        st.subheader("Encadenamiento")
+        st.text_input("Meta a demostrar (un hecho simple, afirmado o negado)",
+                      key="meta_texto", placeholder="Ej.: Voy a trabajar")
+        usar_clausulas = st.checkbox(
+            "Usar cláusulas y contrapositivas",
+            help="Convierte la KB a cláusulas y genera todas las reglas equivalentes "
+                 "(p. ej. de «a → b» obtiene también «¬b → ¬a»). Permite usar "
+                 "disyunciones y modus tollens.")
+
         ejecutar = st.button("Analizar", type="primary", use_container_width=True)
 
     if not ejecutar and "resultado" not in st.session_state:
-        st.info("Elige un ejemplo o escribe tus frases y pulsa **Analizar**.")
+        st.info("Elige un ejemplo, sube un archivo o escribe tus frases y pulsa **Analizar**.")
         return
 
     if ejecutar:
-        kb = parsear_entrada(texto)
+        texto_limpio, meta_en_texto = separar_meta(texto)
+        kb = parsear_entrada(texto_limpio)
         if not kb:
             st.warning("Escribe al menos una frase.")
             return
         try:
             st.session_state["resultado"] = (kb, analizar(kb))
+            st.session_state["meta_extra"] = meta_en_texto
         except ValueError as e:
             st.session_state.pop("resultado", None)
             st.error(f"No se pudo traducir la base de conocimiento: {e}")
@@ -465,45 +806,147 @@ def main():
              for e, t, f in formulas],
             hide_index=True, use_container_width=True)
 
-    # --- 3: tablero ---
-    st.subheader("3) Tablero semántico")
-    st.caption("α = regla sin bifurcación · β = regla con bifurcación · "
-               "rojo = rama cerrada ✕ · verde = rama abierta ○")
-    st.graphviz_chart(a_dot(r["raiz"], letras), use_container_width=True)
+    # --- preparación del encadenamiento ---
+    hechos, reglas, ignoradas = extraer_reglas(formulas, usar_clausulas)
 
-    with st.expander("Ver versión en texto (ASCII)"):
-        salida = []
-        dibujar_ascii(r["raiz"], "", "", letras, salida)
-        st.code("\n".join(salida), language=None)
+    meta_txt = (st.session_state.get("meta_texto", "").strip()
+                or st.session_state.get("meta_extra", ""))
+    meta, error_meta = None, None
+    if meta_txt:
+        try:
+            f_meta = copy.deepcopy(tr).traducir(meta_txt)
+            if es_literal(f_meta):
+                meta = f_meta
+            else:
+                error_meta = ("La meta debe ser una frase simple (afirmada o negada), "
+                              "sin conectores como «y», «o» o «si».")
+        except ValueError as e:
+            error_meta = f"No se pudo traducir la meta: {e}"
 
-    # --- 4: resultados ---
-    st.subheader("4) Resultados")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Ramas totales", len(r["ramas"]))
-    c2.metric("Cerradas ✕", len(r["cerradas"]))
-    c3.metric("Abiertas ○", len(r["abiertas"]))
+    tab_t, tab_a, tab_b = st.tabs([
+        "🌳 Tablero semántico",
+        "➡️ Encadenamiento hacia adelante",
+        "⬅️ Encadenamiento hacia atrás",
+    ])
 
-    if not r["abiertas"]:
-        st.error("Todas las ramas se cierran: la base de conocimiento es "
-                 "**INCONSISTENTE / INSATISFACIBLE**.")
-    else:
-        st.success("La base de conocimiento es **CONSISTENTE / SATISFACIBLE**.")
-        st.markdown("**Asignaciones que satisfacen la KB:**")
-        filas = []
-        for k, rama in enumerate(r["abiertas"], 1):
-            m = modelo_de(rama, letras)
-            fila = {"Modelo": k}
-            fila.update(m)
-            filas.append(fila)
-        st.dataframe(filas, hide_index=True, use_container_width=True)
+    # --- 3 y 4: tablero y resultados ---
+    with tab_t:
+        st.subheader("3) Tablero semántico")
+        st.caption("α = regla sin bifurcación · β = regla con bifurcación · "
+                   "rojo = rama cerrada ✕ · verde = rama abierta ○")
+        st.graphviz_chart(a_dot(r["raiz"], letras), use_container_width=True)
 
-        for k, rama in enumerate(r["abiertas"], 1):
-            m = modelo_de(rama, letras)
-            sig = "; ".join(
-                f"«{tr.letra_a_texto[a]}» es "
-                f"{'verdadero' if v == 'V' else 'falso' if v == 'F' else 'indiferente'}"
-                for a, v in m.items())
-            st.write(f"**Modelo {k}:** {sig}")
+        with st.expander("Ver versión en texto (ASCII)"):
+            salida = []
+            dibujar_ascii(r["raiz"], "", "", letras, salida)
+            st.code("\n".join(salida), language=None)
+
+        st.subheader("4) Resultados")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Ramas totales", len(r["ramas"]))
+        c2.metric("Cerradas ✕", len(r["cerradas"]))
+        c3.metric("Abiertas ○", len(r["abiertas"]))
+
+        if not r["abiertas"]:
+            st.error("Todas las ramas se cierran: la base de conocimiento es "
+                     "**INCONSISTENTE / INSATISFACIBLE**.")
+        else:
+            st.success("La base de conocimiento es **CONSISTENTE / SATISFACIBLE**.")
+            st.markdown("**Asignaciones que satisfacen la KB:**")
+            filas = []
+            for k, rama in enumerate(r["abiertas"], 1):
+                m = modelo_de(rama, letras)
+                fila = {"Modelo": k}
+                fila.update(m)
+                filas.append(fila)
+            st.dataframe(filas, hide_index=True, use_container_width=True)
+
+            for k, rama in enumerate(r["abiertas"], 1):
+                m = modelo_de(rama, letras)
+                sig = "; ".join(
+                    f"«{tr.letra_a_texto[a]}» es "
+                    f"{'verdadero' if v == 'V' else 'falso' if v == 'F' else 'indiferente'}"
+                    for a, v in m.items())
+                st.write(f"**Modelo {k}:** {sig}")
+
+    # --- 5: encadenamiento hacia adelante ---
+    with tab_a:
+        st.subheader("5) Encadenamiento hacia adelante")
+        st.caption("Parte de los hechos y aplica modus ponens con las reglas cuyas "
+                   "premisas ya se conocen, hasta que no se pueda deducir nada nuevo.")
+        mostrar_base(hechos, reglas, ignoradas, tr)
+
+        conocidos, pasos, contrad = encadenar_adelante(hechos, reglas)
+
+        st.markdown("**Pasos de inferencia:**")
+        if pasos:
+            st.dataframe(
+                [{"Paso": i, "Regla": p.etq, "Aplicación": txt_regla(p),
+                  "Se deduce": formatear(p.conclusion),
+                  "Significado": significado(p.conclusion, tr)}
+                 for i, p in enumerate(pasos, 1)],
+                hide_index=True, use_container_width=True)
+        else:
+            st.info("Con los hechos y reglas disponibles no se deduce nada nuevo.")
+
+        st.markdown("**Hechos conocidos al terminar (cierre):**")
+        st.dataframe(
+            [{"Literal": formatear(l), "Significado": significado(l, tr), "Origen": o}
+             for l, o in conocidos.items()],
+            hide_index=True, use_container_width=True)
+
+        if contrad:
+            st.error("Se derivó una contradicción en: "
+                     + ", ".join(formatear(l) for l in contrad)
+                     + ". La base de conocimiento es **inconsistente**.")
+
+        if error_meta:
+            st.error(error_meta)
+        elif meta is not None:
+            if meta in conocidos:
+                st.success(f"La meta **{formatear(meta)}** («{significado(meta, tr)}») "
+                           f"**se deduce** ({conocidos[meta]}).")
+            elif complemento(meta) in conocidos:
+                st.error(f"Se deduce lo contrario de la meta: **{formatear(complemento(meta))}**.")
+            else:
+                st.warning(f"La meta **{formatear(meta)}** **no se puede deducir** con las "
+                           "reglas disponibles (esto no prueba que sea falsa).")
+        else:
+            st.caption("Escribe una meta en la barra lateral para ver si se deduce.")
+
+    # --- 6: encadenamiento hacia atrás ---
+    with tab_b:
+        st.subheader("6) Encadenamiento hacia atrás")
+        st.caption("Parte de la meta: si no es un hecho, busca reglas que la concluyan e "
+                   "intenta demostrar sus premisas de forma recursiva.")
+        mostrar_base(hechos, reglas, ignoradas, tr)
+
+        if error_meta:
+            st.error(error_meta)
+        elif meta is None:
+            st.info("Escribe una meta en la barra lateral (por ejemplo: «Voy a trabajar»).")
+        else:
+            hechos_set = {l for _, l in hechos}
+            traza = encadenar_atras(meta, hechos_set, reglas)
+
+            if traza["ok"]:
+                st.success(f"La meta **{formatear(meta)}** («{significado(meta, tr)}») "
+                           "**se demuestra**.")
+            else:
+                st.warning(f"La meta **{formatear(meta)}** **no se pudo demostrar** con las "
+                           "reglas disponibles (esto no prueba que sea falsa).")
+                if complemento(meta) in hechos_set:
+                    st.error(f"Además, **{formatear(complemento(meta))}** es un hecho: "
+                             "la meta contradice la base de conocimiento.")
+
+            st.caption("verde = demostrado ✔ · rojo = falló ✘ · amarillo = ciclo · "
+                       "línea punteada = regla que falló")
+            st.graphviz_chart(dot_atras(traza), use_container_width=True)
+
+            with st.expander("Ver versión en texto (ASCII)"):
+                salida = []
+                ascii_atras(traza, "", "", salida)
+                st.code("\n".join(salida), language=None)
 
 
 main()

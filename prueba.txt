@@ -1,0 +1,6 @@
+R1: Si llueve y hace frío, entonces me quedo en casa
+R2: Si me quedo en casa, entonces preparo café
+R3: Si preparo café, entonces leo un libro
+R4: Si hace sol, entonces salgo a caminar
+H1: Llueve
+H2: Hace frío
