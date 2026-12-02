@@ -149,5 +149,64 @@ class TestProceso(unittest.TestCase):
         self.assertTrue(salida2)
 
 
+class TestAPIAltoNivel(unittest.TestCase):
+    CADENA = (
+        "R1: Si llueve y hace frío, entonces me quedo en casa\n"
+        "R2: Si me quedo en casa, entonces preparo café\n"
+        "H1: Llueve\n"
+        "H2: Hace frío")
+
+    def test_encadenar_deduce_en_directo(self):
+        tr, fs = formulas_de(self.CADENA)
+        res = motor.encadenar(fs, tr.traducir("preparo café"))
+        self.assertEqual(res["estado"], "deducida")
+        self.assertEqual(res["modo"], "directo")
+        self.assertFalse(res["auto"])
+        self.assertTrue(res["traza_atras"]["ok"])
+
+    def test_encadenar_auto_clausulas(self):
+        tr, fs = formulas_de(
+            "R1: Llueve o hace frío\n"
+            "R2: Si llueve, entonces me quedo en casa\n"
+            "H1: No me quedo en casa")
+        res = motor.encadenar(fs, tr.traducir("hace frío"))
+        self.assertEqual(res["estado"], "deducida")
+        self.assertTrue(res["auto"])
+        self.assertEqual(res["modo"], "clausulas")
+
+    def test_encadenar_meta_negada(self):
+        tr, fs = formulas_de("H1: No llueve")
+        res = motor.encadenar(fs, tr.traducir("llueve"))
+        self.assertEqual(res["estado"], "negada")
+
+    def test_encadenar_sin_meta(self):
+        _, fs = formulas_de(self.CADENA)
+        res = motor.encadenar(fs, None)
+        self.assertEqual(res["estado"], "sin_meta")
+        self.assertNotIn("traza_atras", res)
+
+    def test_explicacion_adelante(self):
+        tr, fs = formulas_de(self.CADENA)
+        res = motor.encadenar(fs, tr.traducir("preparo café"))
+        lineas = motor.explicacion_adelante(res["pasos"], tr)
+        self.assertTrue(lineas)
+        self.assertIn("Paso 1", lineas[0])
+
+    def test_explicacion_atras(self):
+        tr, fs = formulas_de(self.CADENA)
+        res = motor.encadenar(fs, tr.traducir("preparo café"))
+        lineas = motor.explicacion_atras(res["traza_atras"], tr)
+        self.assertTrue(lineas)
+        self.assertTrue(any("Para" in l for l in lineas))
+
+    def test_encadenar_ciclo_no_cuelga(self):
+        tr = motor.Traductor()
+        f1 = tr.traducir("si a entonces b")
+        f2 = tr.traducir("si b entonces a")
+        res = motor.encadenar([("R1", "", f1), ("R2", "", f2)], tr.traducir("a"))
+        self.assertEqual(res["estado"], "desconocida")
+        self.assertFalse(res["traza_atras"]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

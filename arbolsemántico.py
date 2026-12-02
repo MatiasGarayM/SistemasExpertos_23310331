@@ -23,10 +23,10 @@ from motor import (
     complemento,
     dibujar_ascii,
     dot_atras,
-    encadenar_adelante,
-    encadenar_atras,
+    encadenar,
     es_literal,
-    extraer_reglas,
+    explicacion_adelante,
+    explicacion_atras,
     formatear,
     leer_archivo,
     modelo_de,
@@ -176,8 +176,6 @@ def main():
             hide_index=True, use_container_width=True)
 
     # --- preparación del encadenamiento ---
-    hechos, reglas, ignoradas = extraer_reglas(formulas, usar_clausulas)
-
     meta_txt = (st.session_state.get("meta_texto", "").strip()
                 or st.session_state.get("meta_extra", ""))
     meta, error_meta, tr_meta = None, None, tr
@@ -195,6 +193,9 @@ def main():
                               "sin conectores como «y», «o» o «si».")
         except ValueError as e:
             error_meta = f"No se pudo traducir la meta: {e}"
+
+    # Ejecuta ambos encadenamientos (con posible fallback automático a cláusulas).
+    res = encadenar(formulas, meta, usar_clausulas)
 
     tab_t, tab_a, tab_b = st.tabs([
         "🌳 Tablero semántico",
@@ -246,10 +247,14 @@ def main():
     with tab_a:
         st.subheader("5) Encadenamiento hacia adelante")
         st.caption("Parte de los hechos y aplica modus ponens con las reglas cuyas "
-                   "premisas ya se conocen, hasta que no se pueda deducir nada nuevo.")
-        mostrar_base(hechos, reglas, ignoradas, tr)
+                   "premisas ya se conocen, hasta que no se pueda deducir nada nuevo. "
+                   f"Modo actual: **{res['modo']}**.")
+        if res["auto"]:
+            st.info("La meta no se podía deducir en modo directo, así que se activó "
+                    "automáticamente el modo **cláusulas/contrapositivas**.")
+        mostrar_base(res["hechos"], res["reglas"], res["ignoradas"], tr)
 
-        conocidos, pasos, contrad = encadenar_adelante(hechos, reglas)
+        conocidos, pasos = res["conocidos"], res["pasos"]
 
         st.markdown("**Pasos de inferencia:**")
         if pasos:
@@ -259,6 +264,9 @@ def main():
                   "Significado": significado(p.conclusion, tr)}
                  for i, p in enumerate(pasos, 1)],
                 hide_index=True, use_container_width=True)
+            with st.expander("Ver explicación en lenguaje natural"):
+                for linea in explicacion_adelante(pasos, tr):
+                    st.write(linea)
         else:
             st.info("Con los hechos y reglas disponibles no se deduce nada nuevo.")
 
@@ -268,19 +276,20 @@ def main():
              for l, o in conocidos.items()],
             hide_index=True, use_container_width=True)
 
-        if contrad:
+        if res["contradicciones"]:
             st.error("Se derivó una contradicción en: "
-                     + ", ".join(formatear(l) for l in contrad)
+                     + ", ".join(formatear(l) for l in res["contradicciones"])
                      + ". La base de conocimiento es **inconsistente**.")
 
         if error_meta:
             st.error(error_meta)
         elif meta is not None:
-            if meta in conocidos:
+            if res["estado"] == "deducida":
                 st.success(f"La meta **{formatear(meta)}** («{significado(meta, tr_meta)}») "
-                           f"**se deduce** ({conocidos[meta]}).")
-            elif complemento(meta) in conocidos:
-                st.error(f"Se deduce lo contrario de la meta: **{formatear(complemento(meta))}**.")
+                           f"**se deduce** ({res['origen']}).")
+            elif res["estado"] == "negada":
+                st.error(f"Se deduce lo contrario de la meta: "
+                         f"**{formatear(complemento(meta))}**.")
             else:
                 st.warning(f"La meta **{formatear(meta)}** **no se puede deducir** con las "
                            "reglas disponibles (esto no prueba que sea falsa).")
@@ -291,16 +300,17 @@ def main():
     with tab_b:
         st.subheader("6) Encadenamiento hacia atrás")
         st.caption("Parte de la meta: si no es un hecho, busca reglas que la concluyan e "
-                   "intenta demostrar sus premisas de forma recursiva.")
-        mostrar_base(hechos, reglas, ignoradas, tr)
+                   "intenta demostrar sus premisas de forma recursiva. "
+                   f"Modo actual: **{res['modo']}**.")
+        mostrar_base(res["hechos"], res["reglas"], res["ignoradas"], tr)
 
         if error_meta:
             st.error(error_meta)
         elif meta is None:
             st.info("Escribe una meta en la barra lateral (por ejemplo: «Voy a trabajar»).")
         else:
-            hechos_set = {l for _, l in hechos}
-            traza = encadenar_atras(meta, hechos_set, reglas)
+            traza = res["traza_atras"]
+            hechos_set = {l for _, l in res["hechos"]}
 
             if traza["ok"]:
                 st.success(f"La meta **{formatear(meta)}** («{significado(meta, tr_meta)}») "
@@ -320,6 +330,10 @@ def main():
                 salida = []
                 ascii_atras(traza, "", "", salida)
                 st.code("\n".join(salida), language=None)
+
+            with st.expander("Ver explicación en lenguaje natural"):
+                for linea in explicacion_atras(traza, tr):
+                    st.write(linea)
 
 
 if __name__ == "__main__":

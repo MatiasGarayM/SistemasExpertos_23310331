@@ -618,6 +618,101 @@ def dot_atras(raiz):
     out.append("}")
     return "\n".join(out)
 
+# =====================================================================
+#              API DE ALTO NIVEL (encadenamiento + explicación)
+# =====================================================================
+def _estado_meta(conocidos, meta):
+    """Clasifica la meta respecto a los hechos conocidos (enc. adelante)."""
+    if meta is None:
+        return "sin_meta", None
+    if meta in conocidos:
+        return "deducida", conocidos[meta]
+    if complemento(meta) in conocidos:
+        return "negada", conocidos[complemento(meta)]
+    return "desconocida", None
+
+
+def encadenar(formulas, meta=None, usar_clausulas=False, auto_clausulas=True):
+    """
+    API de alto nivel: ejecuta ambos encadenamientos sobre `formulas`
+    (lista de (etq, texto, formula)) y, opcionalmente, comprueba `meta`.
+
+    Si `auto_clausulas` es True y la meta no se deduce en modo directo, se
+    reintenta automáticamente en modo cláusulas/contrapositivas.
+
+    Devuelve un dict con: modo, auto, hechos, reglas, ignoradas, conocidos,
+    pasos, contradicciones, meta, estado, origen y (si hay meta) traza_atras.
+    estado ∈ {'deducida', 'negada', 'desconocida', 'sin_meta'}.
+    """
+    def _corrida(usar):
+        hechos, reglas, ignoradas = extraer_reglas(formulas, usar)
+        conocidos, pasos, contrad = encadenar_adelante(hechos, reglas)
+        return {"hechos": hechos, "reglas": reglas, "ignoradas": ignoradas,
+                "conocidos": conocidos, "pasos": pasos, "contradicciones": contrad}
+
+    r = _corrida(usar_clausulas)
+    auto = False
+    if meta is not None and not usar_clausulas and auto_clausulas:
+        if (_estado_meta(r["conocidos"], meta)[0] == "desconocida"
+                and not r["contradicciones"]):
+            r2 = _corrida(True)
+            if (_estado_meta(r2["conocidos"], meta)[0] != "desconocida"
+                    or r2["contradicciones"]):
+                r, auto = r2, True
+
+    estado, origen = _estado_meta(r["conocidos"], meta)
+    resultado = {
+        "modo": "clausulas" if (usar_clausulas or auto) else "directo",
+        "auto": auto,
+        "hechos": r["hechos"],
+        "reglas": r["reglas"],
+        "ignoradas": r["ignoradas"],
+        "conocidos": r["conocidos"],
+        "pasos": r["pasos"],
+        "contradicciones": r["contradicciones"],
+        "meta": meta,
+        "estado": estado,
+        "origen": origen,
+    }
+    if meta is not None:
+        hechos_set = {l for _, l in r["hechos"]}
+        resultado["traza_atras"] = encadenar_atras(meta, hechos_set, r["reglas"])
+    return resultado
+
+
+def explicacion_adelante(pasos, tr):
+    """Lista de líneas en español que justifican cada paso del enc. adelante."""
+    lineas = []
+    for i, r in enumerate(pasos, 1):
+        prem = " y ".join(f"«{significado(p, tr)}»" for p in r.premisas)
+        lineas.append(
+            f"Paso {i}: de {prem}, con la regla {r.etq} ({txt_regla(r)}), "
+            f"se deduce «{significado(r.conclusion, tr)}».")
+    return lineas
+
+
+def explicacion_atras(traza, tr, nivel=0):
+    """Lista de líneas en español que explican la traza del enc. hacia atrás."""
+    sang = "  " * nivel
+    marca = "✔" if traza["ok"] else "✘"
+    detalle = {
+        "hecho": "es un hecho conocido",
+        "ciclo": "ciclo: ya se está intentando probar",
+        "sin_regla": "no es un hecho ni hay regla que lo concluya",
+        "fallo": "ninguna regla logra probarlo",
+        "regla": "",
+    }.get(traza["tipo"], "")
+    linea = f"{sang}{marca} Para «{significado(traza['meta'], tr)}»"
+    lineas = [(linea + f": {detalle}").rstrip() if detalle else linea]
+    for alt in traza["alternativas"]:
+        m = "✔" if alt["ok"] else "✘"
+        lineas.append(f"{sang}  · con la regla {alt['regla'].etq} "
+                      f"({txt_regla(alt['regla'])}) {m}")
+        for h in alt["hijos"]:
+            lineas.extend(explicacion_atras(h, tr, nivel + 2))
+    return lineas
+
+
 # --------------------- PROCESO COMPLETO -------------------------------------
 _RE_META = re.compile(r"^\s*(?:meta|objetivo|consulta)\s*:\s*(.+)$", re.IGNORECASE)
 
