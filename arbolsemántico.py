@@ -16,6 +16,8 @@ import copy
 
 import streamlit as st
 
+import akinator
+
 from motor import (
     a_dot,
     analizar,
@@ -89,8 +91,103 @@ def mostrar_base(hechos, reglas, ignoradas, tr):
                    + ", ".join(ignoradas)
                    + ". Activa **«Usar cláusulas y contrapositivas»** en la barra lateral para incluirlas.")
 
+def pantalla_juego():
+    """Pantalla interactiva del juego tipo Akinator."""
+    if "juego" not in st.session_state:
+        st.session_state["juego"] = akinator.nueva_partida()
+
+    win = st.session_state.pop("win", None)
+    if win:
+        st.success(f"¡Adiviné! Era **{win}**.")
+        st.balloons()
+    learned = st.session_state.pop("learned", None)
+    if learned:
+        st.success(f"He aprendido sobre **{learned}**. ¡Juguemos otra vez!")
+
+    g = st.session_state["juego"]
+    total = len(g["base"])
+    restan = len(g["candidatas"])
+    if total:
+        st.progress((total - restan) / total,
+                    text=f"Candidatas restantes: {restan} de {total}")
+
+    estado = g["estado"]
+
+    if estado == "jugando":
+        sg = akinator.siguiente_pregunta(g)
+        if sg is None:
+            st.warning("No tengo más preguntas que hacer…")
+        else:
+            rasgo, pregunta = sg
+            st.markdown(f"### {pregunta}")
+            c1, c2, c3 = st.columns(3)
+            if c1.button("✅ Sí", key=f"si_{rasgo}", use_container_width=True):
+                akinator.responder(g, rasgo, akinator.SI)
+                st.rerun()
+            if c2.button("❌ No", key=f"no_{rasgo}", use_container_width=True):
+                akinator.responder(g, rasgo, akinator.NO)
+                st.rerun()
+            if c3.button("🤔 Tal vez", key=f"tv_{rasgo}", use_container_width=True):
+                akinator.responder(g, rasgo, akinator.TAL_VEZ)
+                st.rerun()
+
+    elif estado == "adivinado":
+        ent = g["conjetura"]
+        st.markdown(f"## ¿Estás pensando en **{ent.nombre}**?")
+        with st.expander("Ver la regla del experto"):
+            st.code(akinator.texto_regla(ent), language=None)
+            conf = akinator.confirmar_con_motor(g, ent)
+            if conf["estado"] == "deducida":
+                for linea in explicacion_adelante(conf["pasos"], conf["tr"]):
+                    st.write(linea)
+            else:
+                st.caption("Es la única candidata compatible con tus respuestas.")
+        c1, c2 = st.columns(2)
+        if c1.button("✅ Sí, es esa", key="gwin", use_container_width=True):
+            st.session_state["win"] = ent.nombre
+            st.session_state["juego"] = akinator.nueva_partida(g["base"])
+            st.rerun()
+        if c2.button("❌ No", key="glose", use_container_width=True):
+            akinator.descartar_conjetura(g)
+            st.rerun()
+
+    elif estado == "sin_candidatas":
+        st.warning("No conseguí adivinar… 😅 ¿Me ayudas a aprender?")
+        nombre = st.text_input("¿En qué estabas pensando?", key="aprender_nombre")
+        if st.button("Enseñar y reiniciar", key="aprender_btn",
+                     disabled=not nombre.strip(), use_container_width=True):
+            akinator.aprender(g, nombre)
+            st.session_state["learned"] = nombre.strip()
+            st.session_state["juego"] = akinator.nueva_partida(g["base"])
+            st.rerun()
+
+    elif estado == "sin_preguntas":
+        st.info("Me quedan varias posibilidades y no tengo más preguntas útiles:")
+        st.write(", ".join(e.nombre for e in g["candidatas"]))
+        if st.button("Reiniciar partida", key="reset_sp"):
+            st.session_state["juego"] = akinator.nueva_partida(g["base"])
+            st.rerun()
+
+    if g["historial"]:
+        with st.expander("Ver preguntas y respuestas"):
+            etiquetas = {akinator.SI: "✅ Sí", akinator.NO: "❌ No",
+                         akinator.TAL_VEZ: "🤔 Tal vez"}
+            for h in g["historial"]:
+                st.write(f"- {h['pregunta']} → {etiquetas[h['respuesta']]}")
+
+
 def main():
-    st.set_page_config(page_title="Tableros semánticos", page_icon="🌳", layout="wide")
+    st.set_page_config(page_title="Inferenciador / Akinator", page_icon="🌳", layout="wide")
+
+    with st.sidebar:
+        modo = st.radio("Modo", ["Inferenciador", "Juego (Akinator)"], key="modo")
+
+    if modo == "Juego (Akinator)":
+        st.title("🎮 Akinator")
+        st.caption("Piensa en un ser vivo y responde a las preguntas; intentaré adivinarlo.")
+        pantalla_juego()
+        return
+
     st.title(" Inferenciador")
     st.caption("Escribe o sube una base de conocimiento (una frase por línea) "
                "y obtén su traducción a lógica proposicional, el tablero, los modelos "
