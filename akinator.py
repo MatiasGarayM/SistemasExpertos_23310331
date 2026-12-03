@@ -176,11 +176,16 @@ def confirmar_con_motor(estado, entidad):
     motor.encadenar (estado/origen/pasos/traza_atras...)."""
     tr = motor.Traductor()
     formulas = []
+    preguntados = set()
     for rasgo, resp in estado["preguntadas"]:
+        preguntados.add(rasgo)
         if resp == SI:
             formulas.append((rasgo, rasgo, tr.traducir(rasgo)))
-    if entidad.rasgos:
-        regla_txt = texto_regla(entidad)
+    # Regla de la entidad usando solo los rasgos de los que ya hay evidencia
+    # (así la demostración por encadenamiento realmente se dispara).
+    premisas = sorted(r for r in entidad.rasgos if r in preguntados)
+    if premisas:
+        regla_txt = "Si " + " y ".join(premisas) + f", entonces {entidad.nombre}"
         formulas.append(("E", regla_txt, tr.traducir(regla_txt)))
     meta = tr.traducir(entidad.nombre)
     res = motor.encadenar(formulas, meta)

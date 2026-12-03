@@ -126,7 +126,7 @@ class Traductor:
         norms = [n for _, n in toks]
 
         # 1) "A si y solo si B"  ->  A ↔ B
-        i = self._buscar(norms, ["si", "y", "solo", "si"], 1)
+        i = self._buscar(norms, ["si", "y", "solo", "si"], 0)
         if i is not None:
             return ('iff', self._parse(toks[:i]), self._parse(toks[i + 4:]))
 
@@ -220,7 +220,6 @@ class Nodo:
         self.cerrada = False
         self.razon = ""
         self.abierta = False
-        self.modelo = {}
         self.literales = set()
 
 
@@ -458,7 +457,7 @@ def extraer_reglas(formulas, usar_clausulas=False):
     vistos = set()
 
     def add_hecho(etq, l):
-        if l not in [h[1] for h in hechos]:
+        if (etq, l) not in hechos:
             hechos.append((etq, l))
 
     def add_regla(etq, prem, concl):

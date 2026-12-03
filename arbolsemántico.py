@@ -17,6 +17,7 @@ import copy
 import streamlit as st
 
 import akinator
+import voz
 
 from motor import (
     a_dot,
@@ -89,7 +90,8 @@ def mostrar_base(hechos, reglas, ignoradas, tr):
     if ignoradas:
         st.warning("Estas fórmulas no tienen forma de hecho ni de regla y se ignoraron: "
                    + ", ".join(ignoradas)
-                   + ". Activa **«Usar cláusulas y contrapositivas»** en la barra lateral para incluirlas.")
+                   + ". El encadenamiento ya intenta automáticamente el modo **cláusulas/contrapositivas**; "
+                   "si aun así no bastan, puedes forzarlo activando **«Usar cláusulas y contrapositivas»**.")
 
 def pantalla_juego():
     """Pantalla interactiva del juego tipo Akinator."""
@@ -103,6 +105,10 @@ def pantalla_juego():
     learned = st.session_state.pop("learned", None)
     if learned:
         st.success(f"He aprendido sobre **{learned}**. ¡Juguemos otra vez!")
+
+    vmsg = st.session_state.pop("voz_msg", None)
+    if vmsg:
+        st.warning(vmsg)
 
     g = st.session_state["juego"]
     total = len(g["base"])
@@ -131,6 +137,24 @@ def pantalla_juego():
                 akinator.responder(g, rasgo, akinator.TAL_VEZ)
                 st.rerun()
 
+            v1, v2 = st.columns(2)
+            if v1.button("🎤 Responder por voz", key=f"voz_{rasgo}",
+                         use_container_width=True, disabled=not voz.disponible_stt()):
+                with st.spinner("Escuchando… di «sí», «no» o «tal vez»"):
+                    texto = voz.escuchar_microfono()
+                resp = voz.interpretar_respuesta(texto)
+                if resp:
+                    akinator.responder(g, rasgo, resp)
+                    st.rerun()
+                else:
+                    st.session_state["voz_msg"] = (
+                        "No entendí la respuesta"
+                        + (f" («{texto}»)" if texto else "")
+                        + ". Usa los botones o vuelve a intentarlo.")
+            if v2.button("🔊 Escuchar la pregunta", key=f"tts_{rasgo}",
+                         use_container_width=True, disabled=not voz.disponible_tts()):
+                voz.hablar(pregunta)
+
     elif estado == "adivinado":
         ent = g["conjetura"]
         st.markdown(f"## ¿Estás pensando en **{ent.nombre}**?")
@@ -150,6 +174,8 @@ def pantalla_juego():
         if c2.button("❌ No", key="glose", use_container_width=True):
             akinator.descartar_conjetura(g)
             st.rerun()
+        if st.button("🔊 Escuchar", key="tts_guess", disabled=not voz.disponible_tts()):
+            voz.hablar(f"¿Estás pensando en {ent.nombre}?")
 
     elif estado == "sin_candidatas":
         st.warning("No conseguí adivinar… 😅 ¿Me ayudas a aprender?")
