@@ -93,7 +93,7 @@ def mostrar_base(hechos, reglas, ignoradas, tr):
                    + ". El encadenamiento ya intenta automáticamente el modo **cláusulas/contrapositivas**; "
                    "si aun así no bastan, puedes forzarlo activando **«Usar cláusulas y contrapositivas»**.")
 
-def pantalla_juego():
+def pantalla_juego(leer_en_voz=True):
     """Pantalla interactiva del juego tipo Akinator."""
     if "juego" not in st.session_state:
         st.session_state["juego"] = akinator.nueva_partida()
@@ -126,6 +126,9 @@ def pantalla_juego():
         else:
             rasgo, pregunta = sg
             st.markdown(f"### {pregunta}")
+            if leer_en_voz and voz.disponible_tts() and g.get("_ultima_pregunta") != rasgo:
+                voz.hablar(pregunta)
+                g["_ultima_pregunta"] = rasgo
             c1, c2, c3 = st.columns(3)
             if c1.button("✅ Sí", key=f"si_{rasgo}", use_container_width=True):
                 akinator.responder(g, rasgo, akinator.SI)
@@ -151,13 +154,16 @@ def pantalla_juego():
                         "No entendí la respuesta"
                         + (f" («{texto}»)" if texto else "")
                         + ". Usa los botones o vuelve a intentarlo.")
-            if v2.button("🔊 Escuchar la pregunta", key=f"tts_{rasgo}",
+            if v2.button("🔁 Repetir la pregunta", key=f"tts_{rasgo}",
                          use_container_width=True, disabled=not voz.disponible_tts()):
                 voz.hablar(pregunta)
 
     elif estado == "adivinado":
         ent = g["conjetura"]
         st.markdown(f"## ¿Estás pensando en **{ent.nombre}**?")
+        if leer_en_voz and voz.disponible_tts() and g.get("_ultima_adivinanza") != ent.nombre:
+            voz.hablar(f"¿Estás pensando en {ent.nombre}?")
+            g["_ultima_adivinanza"] = ent.nombre
         with st.expander("Ver la regla del experto"):
             st.code(akinator.texto_regla(ent), language=None)
             conf = akinator.confirmar_con_motor(g, ent)
@@ -209,9 +215,14 @@ def main():
         modo = st.radio("Modo", ["Inferenciador", "Juego (Akinator)"], key="modo")
 
     if modo == "Juego (Akinator)":
+        with st.sidebar:
+            st.header("Juego")
+            leer_en_voz = st.toggle("🔊 Leer las preguntas en voz alta",
+                                    value=True, key="leer_voz",
+                                    help="Lee automáticamente cada pregunta en voz alta.")
         st.title("🎮 Akinator")
         st.caption("Piensa en un ser vivo y responde a las preguntas; intentaré adivinarlo.")
-        pantalla_juego()
+        pantalla_juego(leer_en_voz)
         return
 
     st.title(" Inferenciador")
@@ -246,10 +257,13 @@ def main():
 
         texto = st.text_area("Frases (formato opcional  ETIQUETA: frase)",
                              key="kb_texto", height=260)
-        st.markdown(
-            "**Conectores reconocidos:** `si … entonces`, `y`, `o`, `no`, "
-            "`no es cierto que`, `si y solo si`, `solo si`."
-        )
+        with st.expander("Conectores y formato"):
+            st.markdown(
+                "**Conectores reconocidos:** `si … entonces`, `y`, `o`, `no`, "
+                "`no es cierto que`, `si y solo si`, `solo si`."
+            )
+            st.caption("Una frase por línea. Prefijo opcional `ETIQUETA:` "
+                       "(p. ej. `R1:`). Las líneas con `#` son comentarios.")
 
         st.divider()
         st.subheader("Encadenamiento")

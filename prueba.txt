@@ -1,6 +1,9 @@
-R1: Si llueve y hace frío, entonces me quedo en casa
-R2: Si me quedo en casa, entonces preparo café
-R3: Si preparo café, entonces leo un libro
-R4: Si hace sol, entonces salgo a caminar
-H1: Llueve
-H2: Hace frío
+# Diagnóstico: el coche no arranca
+R1: Si las luces no encienden, entonces la batería está descargada
+R2: Si la batería está descargada, entonces el coche no arranca
+R3: El alternador falla o el motor de arranque está dañado
+R4: Si el motor de arranque está dañado, entonces el coche no arranca
+R5: El coche arranca si y solo si tiene combustible
+H1: Las luces no encienden
+H2: No es cierto que el alternador falla
+META: El motor de arranque está dañado
