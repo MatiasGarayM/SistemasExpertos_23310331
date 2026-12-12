@@ -13,7 +13,7 @@ y el juego sigue funcionando con los botones de texto.
 import re
 
 from motor import sin_acentos
-from akinator import SI, NO, TAL_VEZ
+from akinator import SI, NO, NO_SE
 
 # --- importaciones opcionales ------------------------------------------------
 try:
@@ -31,12 +31,12 @@ except Exception:
 _SI_PAL = {"si", "claro", "correcto", "afirmativo", "sip", "aja", "yes",
            "efectivamente", "vale", "ok", "okey", "exacto"}
 _NO_PAL = {"no", "nunca", "negativo", "nop", "jamas", "nada"}
-_TALVEZ_FRAS = ("tal vez", "puede ser", "quizas", "a veces", "probablemente",
-                "no se", "no estoy seguro", "talvez")
+_NOSE_FRAS = ("no se", "no lo se", "no lo sé", "puede ser", "quizas", "quizás",
+              "a veces", "probablemente", "no estoy seguro", "tal vez", "talvez")
 
 
 def interpretar_respuesta(texto):
-    """Convierte texto (p. ej. el reconocido por STT) en SI / NO / TAL_VEZ.
+    """Convierte texto (p. ej. el reconocido por STT) en SI / NO / NO_SE.
     Devuelve None si no se reconoce ninguna respuesta."""
     if not texto:
         return None
@@ -46,9 +46,9 @@ def interpretar_respuesta(texto):
     if not t:
         return None
 
-    # 1) frases inequívocas de "tal vez" (incluye "no se")
-    if any(f in t for f in _TALVEZ_FRAS):
-        return TAL_VEZ
+    # 1) frases inequívocas de "no se" (incluye "tal vez")
+    if any(f in t for f in _NOSE_FRAS):
+        return NO_SE
     # 2) "creo que ..." -> depende de la última palabra
     if "creo que" in t:
         ult = t.split()[-1]
@@ -56,7 +56,7 @@ def interpretar_respuesta(texto):
             return SI
         if ult in _NO_PAL:
             return NO
-        return TAL_VEZ
+        return NO_SE
 
     # 3) sí / no por palabra (evita subcadenas)
     palabras = t.split()

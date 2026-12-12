@@ -130,20 +130,20 @@ def pantalla_juego(leer_en_voz=True):
                 voz.hablar(pregunta)
                 g["_ultima_pregunta"] = rasgo
             c1, c2, c3 = st.columns(3)
-            if c1.button("✅ Sí", key=f"si_{rasgo}", use_container_width=True):
+            if c1.button("Sí", key=f"si_{rasgo}", use_container_width=True):
                 akinator.responder(g, rasgo, akinator.SI)
                 st.rerun()
-            if c2.button("❌ No", key=f"no_{rasgo}", use_container_width=True):
+            if c2.button("No", key=f"no_{rasgo}", use_container_width=True):
                 akinator.responder(g, rasgo, akinator.NO)
                 st.rerun()
-            if c3.button("🤔 Tal vez", key=f"tv_{rasgo}", use_container_width=True):
-                akinator.responder(g, rasgo, akinator.TAL_VEZ)
+            if c3.button("No se", key=f"tv_{rasgo}", use_container_width=True):
+                akinator.responder(g, rasgo, akinator.NO_SE)
                 st.rerun()
 
             v1, v2 = st.columns(2)
-            if v1.button("🎤 Responder por voz", key=f"voz_{rasgo}",
+            if v1.button("Responder por voz", key=f"voz_{rasgo}",
                          use_container_width=True, disabled=not voz.disponible_stt()):
-                with st.spinner("Escuchando… di «sí», «no» o «tal vez»"):
+                with st.spinner("Escuchando… di «sí», «no» o «no se»"):
                     texto = voz.escuchar_microfono()
                 resp = voz.interpretar_respuesta(texto)
                 if resp:
@@ -154,7 +154,7 @@ def pantalla_juego(leer_en_voz=True):
                         "No entendí la respuesta"
                         + (f" («{texto}»)" if texto else "")
                         + ". Usa los botones o vuelve a intentarlo.")
-            if v2.button("🔁 Repetir la pregunta", key=f"tts_{rasgo}",
+            if v2.button("Repetir la pregunta", key=f"tts_{rasgo}",
                          use_container_width=True, disabled=not voz.disponible_tts()):
                 voz.hablar(pregunta)
 
@@ -173,18 +173,18 @@ def pantalla_juego(leer_en_voz=True):
             else:
                 st.caption("Es la única candidata compatible con tus respuestas.")
         c1, c2 = st.columns(2)
-        if c1.button("✅ Sí, es esa", key="gwin", use_container_width=True):
+        if c1.button("Sí, es esa", key="gwin", use_container_width=True):
             st.session_state["win"] = ent.nombre
             st.session_state["juego"] = akinator.nueva_partida(g["base"])
             st.rerun()
-        if c2.button("❌ No", key="glose", use_container_width=True):
+        if c2.button("No", key="glose", use_container_width=True):
             akinator.descartar_conjetura(g)
             st.rerun()
-        if st.button("🔊 Escuchar", key="tts_guess", disabled=not voz.disponible_tts()):
+        if st.button("Escuchar", key="tts_guess", disabled=not voz.disponible_tts()):
             voz.hablar(f"¿Estás pensando en {ent.nombre}?")
 
     elif estado == "sin_candidatas":
-        st.warning("No conseguí adivinar… 😅 ¿Me ayudas a aprender?")
+        st.warning("No conseguí adivinar… ¿Me ayudas a aprender?")
         nombre = st.text_input("¿En qué estabas pensando?", key="aprender_nombre")
         if st.button("Enseñar y reiniciar", key="aprender_btn",
                      disabled=not nombre.strip(), use_container_width=True):
@@ -202,14 +202,14 @@ def pantalla_juego(leer_en_voz=True):
 
     if g["historial"]:
         with st.expander("Ver preguntas y respuestas"):
-            etiquetas = {akinator.SI: "✅ Sí", akinator.NO: "❌ No",
-                         akinator.TAL_VEZ: "🤔 Tal vez"}
+            etiquetas = {akinator.SI: "Sí", akinator.NO: "No",
+                         akinator.NO_SE: "No se"}
             for h in g["historial"]:
                 st.write(f"- {h['pregunta']} → {etiquetas[h['respuesta']]}")
 
 
 def main():
-    st.set_page_config(page_title="Inferenciador / Akinator", page_icon="🌳", layout="wide")
+    st.set_page_config(page_title="Inferenciador / Akinator", page_icon="", layout="wide")
 
     with st.sidebar:
         modo = st.radio("Modo", ["Inferenciador", "Juego (Akinator)"], key="modo")
@@ -217,10 +217,10 @@ def main():
     if modo == "Juego (Akinator)":
         with st.sidebar:
             st.header("Juego")
-            leer_en_voz = st.toggle("🔊 Leer las preguntas en voz alta",
+            leer_en_voz = st.toggle("Leer las preguntas en voz alta",
                                     value=True, key="leer_voz",
                                     help="Lee automáticamente cada pregunta en voz alta.")
-        st.title("🎮 Akinator")
+        st.title("Akinator")
         st.caption("Piensa en un ser vivo y responde a las preguntas; intentaré adivinarlo.")
         pantalla_juego(leer_en_voz)
         return
@@ -335,16 +335,16 @@ def main():
     res = encadenar(formulas, meta, usar_clausulas)
 
     tab_t, tab_a, tab_b = st.tabs([
-        "🌳 Tablero semántico",
-        "➡️ Encadenamiento hacia adelante",
-        "⬅️ Encadenamiento hacia atrás",
+        "Tablero semantico",
+        "Encadenamiento hacia adelante",
+        "Encadenamiento hacia atras",
     ])
 
     # --- 3 y 4: tablero y resultados ---
     with tab_t:
-        st.subheader("3) Tablero semántico")
+        st.subheader("3) Tablero semantico")
         st.caption("α = regla sin bifurcación · β = regla con bifurcación · "
-                   "rojo = rama cerrada ✕ · verde = rama abierta ○")
+                   "rojo = rama cerrada (x) · verde = rama abierta (o)")
         st.graphviz_chart(a_dot(r["raiz"], letras), use_container_width=True)
 
         with st.expander("Ver versión en texto (ASCII)"):
@@ -459,8 +459,8 @@ def main():
                     st.error(f"Además, **{formatear(complemento(meta))}** es un hecho: "
                              "la meta contradice la base de conocimiento.")
 
-            st.caption("verde = demostrado ✔ · rojo = falló ✘ · amarillo = ciclo · "
-                       "línea punteada = regla que falló")
+            st.caption("verde = demostrado (ok) · rojo = falló (x) · amarillo = ciclo · "
+                       "linea punteada = regla que fallo")
             st.graphviz_chart(dot_atras(traza), use_container_width=True)
 
             with st.expander("Ver versión en texto (ASCII)"):
