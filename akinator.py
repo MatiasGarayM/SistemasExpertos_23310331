@@ -66,6 +66,28 @@ PREGUNTAS = {
     "popular": "¿Es muy popular (top 10 en encuestas oficiales)?",
 }
 
+# Categoría de cada rasgo para asegurar diversidad en las preguntas.
+CATEGORIA_RASGO = {
+    # Tipos
+    "tipo_electrico": "tipo", "tipo_fuego": "tipo", "tipo_agua": "tipo",
+    "tipo_planta": "tipo", "tipo_volador": "tipo", "tipo_psiquico": "tipo",
+    "tipo_dragon": "tipo", "tipo_normal": "tipo", "tipo_lucha": "tipo",
+    "tipo_veneno": "tipo", "tipo_tierra": "tipo", "tipo_roca": "tipo",
+    "tipo_hielo": "tipo", "tipo_bicho": "tipo", "tipo_fantasma": "tipo",
+    "tipo_siniestro": "tipo", "tipo_acero": "tipo", "tipo_hada": "tipo",
+    # Categorías especiales
+    "legendario": "categoria", "inicial": "categoria", "evoluciona": "categoria",
+    "mega_evolucion": "categoria",
+    # Físico
+    "vuela": "fisico",
+    # Generación
+    "gen1": "generacion", "gen2": "generacion", "gen3": "generacion",
+    "gen4": "generacion", "gen5": "generacion", "gen6": "generacion",
+    "gen7": "generacion",
+    # Popularidad
+    "mascota": "popularidad", "popular": "popularidad",
+}
+
 # Formato: Entidad("Nombre", frozenset({rasgo1, rasgo2, ...}))
 BASE_INICIAL = [
     # ==================== GENERACIÓN 1 ====================
@@ -307,19 +329,37 @@ def _ganancia(n, k):
 
 def elegir_pregunta(candidatas, ya_preguntadas):
     """Clave del rasgo (no preguntado) con mayor ganancia de información, o
-    None si no queda ninguna pregunta que discrimine a las candidatas."""
+    None si no queda ninguna pregunta que discrimine a las candidatas.
+    
+    Mejora: asegura diversidad categórica. Primero selecciona el mejor rasgo
+    de cada categoría, luego elige entre ellos el de mayor ganancia global.
+    Esto evita que solo se pregunten tipos y se ignoren generación/popularidad.
+    """
     n = len(candidatas)
     if n <= 1:
         return None
     ya = set(ya_preguntadas)
-    mejor, mejor_gan = None, -1.0
+    
+    # Calcula ganancia para todos los rasgos disponibles
+    ganancias = {}
     for rasgo in sorted(rasgos_totales(candidatas) - ya):
         k = sum(1 for e in candidatas if rasgo in e.rasgos)
         if k == 0 or k == n:
-            continue  # no discrimina (todas sí o todas no)
-        gan = _ganancia(n, k)
-        if gan > mejor_gan:
-            mejor_gan, mejor = gan, rasgo
+            continue
+        ganancias[rasgo] = _ganancia(n, k)
+    
+    if not ganancias:
+        return None
+    
+    # Agrupa por categoría y selecciona el mejor de cada una
+    mejor_por_categoria = {}
+    for rasgo, gan in ganancias.items():
+        cat = CATEGORIA_RASGO.get(rasgo, "otro")
+        if cat not in mejor_por_categoria or gan > mejor_por_categoria[cat][1]:
+            mejor_por_categoria[cat] = (rasgo, gan)
+    
+    # Elige el mejor global entre los representantes de cada categoría
+    mejor = max(mejor_por_categoria.values(), key=lambda x: x[1])[0]
     return mejor
 
 def nueva_partida(base=None):

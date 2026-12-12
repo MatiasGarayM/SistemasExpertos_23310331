@@ -134,8 +134,13 @@ def hablar(texto, idioma="es", rate=180):
         engine.setProperty("rate", rate)
         engine.say(texto)
         engine.runAndWait()
-        engine.stop()
         return True
     except Exception:
         _engine_tts = None            # fuerza reintentar con un motor nuevo
         return False
+
+
+def reintentar_tts():
+    """Fuerza recreación del motor TTS en el siguiente uso."""
+    global _engine_tts
+    _engine_tts = None

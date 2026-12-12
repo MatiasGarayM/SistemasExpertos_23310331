@@ -102,9 +102,17 @@ def pantalla_juego(leer_en_voz=True):
     if win:
         st.success(f"¡Adiviné! Era **{win}**.")
         st.balloons()
+        # Reset TTS deduplication keys and failure counter for new game
+        st.session_state["juego"]["_ultima_pregunta"] = None
+        st.session_state["juego"]["_ultima_adivinanza"] = None
+        st.session_state["tts_fallos"] = 0
     learned = st.session_state.pop("learned", None)
     if learned:
         st.success(f"He aprendido sobre **{learned}**. ¡Juguemos otra vez!")
+        # Reset TTS deduplication keys and failure counter for new game
+        st.session_state["juego"]["_ultima_pregunta"] = None
+        st.session_state["juego"]["_ultima_adivinanza"] = None
+        st.session_state["tts_fallos"] = 0
 
     vmsg = st.session_state.pop("voz_msg", None)
     if vmsg:
@@ -127,7 +135,15 @@ def pantalla_juego(leer_en_voz=True):
             rasgo, pregunta = sg
             st.markdown(f"### {pregunta}")
             if leer_en_voz and voz.disponible_tts() and g.get("_ultima_pregunta") != rasgo:
-                voz.hablar(pregunta)
+                ok = voz.hablar(pregunta)
+                if not ok:
+                    st.session_state["tts_fallos"] = st.session_state.get("tts_fallos", 0) + 1
+                    st.session_state["voz_msg"] = (
+                        "⚠️ No se pudo reproducir audio. Verifica que pyttsx3 "
+                        "tenga voces del sistema instaladas."
+                    )
+                else:
+                    st.session_state["tts_fallos"] = 0
                 g["_ultima_pregunta"] = rasgo
             c1, c2, c3 = st.columns(3)
             if c1.button("Sí", key=f"si_{rasgo}", use_container_width=True):
@@ -156,13 +172,29 @@ def pantalla_juego(leer_en_voz=True):
                         + ". Usa los botones o vuelve a intentarlo.")
             if v2.button("Repetir la pregunta", key=f"tts_{rasgo}",
                          use_container_width=True, disabled=not voz.disponible_tts()):
-                voz.hablar(pregunta)
+                ok = voz.hablar(pregunta)
+                if not ok:
+                    st.session_state["tts_fallos"] = st.session_state.get("tts_fallos", 0) + 1
+                    st.session_state["voz_msg"] = (
+                        "⚠️ No se pudo reproducir audio. Verifica que pyttsx3 "
+                        "tenga voces del sistema instaladas."
+                    )
+                else:
+                    st.session_state["tts_fallos"] = 0
 
     elif estado == "adivinado":
         ent = g["conjetura"]
         st.markdown(f"## ¿Estás pensando en **{ent.nombre}**?")
         if leer_en_voz and voz.disponible_tts() and g.get("_ultima_adivinanza") != ent.nombre:
-            voz.hablar(f"¿Estás pensando en {ent.nombre}?")
+            ok = voz.hablar(f"¿Estás pensando en {ent.nombre}?")
+            if not ok:
+                st.session_state["tts_fallos"] = st.session_state.get("tts_fallos", 0) + 1
+                st.session_state["voz_msg"] = (
+                    "⚠️ No se pudo reproducir audio. Verifica que pyttsx3 "
+                    "tenga voces del sistema instaladas."
+                )
+            else:
+                st.session_state["tts_fallos"] = 0
             g["_ultima_adivinanza"] = ent.nombre
         with st.expander("Ver la regla del experto"):
             st.code(akinator.texto_regla(ent), language=None)
@@ -181,7 +213,15 @@ def pantalla_juego(leer_en_voz=True):
             akinator.descartar_conjetura(g)
             st.rerun()
         if st.button("Escuchar", key="tts_guess", disabled=not voz.disponible_tts()):
-            voz.hablar(f"¿Estás pensando en {ent.nombre}?")
+            ok = voz.hablar(f"¿Estás pensando en {ent.nombre}?")
+            if not ok:
+                st.session_state["tts_fallos"] = st.session_state.get("tts_fallos", 0) + 1
+                st.session_state["voz_msg"] = (
+                    "⚠️ No se pudo reproducir audio. Verifica que pyttsx3 "
+                    "tenga voces del sistema instaladas."
+                )
+            else:
+                st.session_state["tts_fallos"] = 0
 
     elif estado == "sin_candidatas":
         st.warning("No conseguí adivinar… ¿Me ayudas a aprender?")
@@ -220,6 +260,33 @@ def main():
             leer_en_voz = st.toggle("Leer las preguntas en voz alta",
                                     value=True, key="leer_voz",
                                     help="Lee automáticamente cada pregunta en voz alta.")
+            
+            # --- Estado del TTS ---
+            st.divider()
+            st.subheader("Voz (TTS)")
+            tts_ok = voz.disponible_tts()
+            if tts_ok:
+                st.success("✅ TTS disponible")
+            else:
+                st.error("❌ TTS no disponible (falta pyttsx3)")
+            
+            # Contador de fallos consecutivos para detectar problemas
+            if "tts_fallos" not in st.session_state:
+                st.session_state["tts_fallos"] = 0
+            
+            if st.session_state["tts_fallos"] > 0:
+                st.warning(f"⚠️ {st.session_state['tts_fallos']} fallo(s) consecutivo(s)")
+                if st.button("🔄 Reintentar TTS", use_container_width=True):
+                    # Fuerza recreación del motor en siguiente uso
+                    if hasattr(voz, 'reintentar_tts'):
+                        voz.reintentar_tts()
+                    else:
+                        # Fallback: reiniciar variable global
+                        import voz as voz_mod
+                        voz_mod._engine_tts = None
+                    st.session_state["tts_fallos"] = 0
+                    st.rerun()
+        
         st.title("Akinator")
         st.caption("Piensa en un ser vivo y responde a las preguntas; intentaré adivinarlo.")
         pantalla_juego(leer_en_voz)
